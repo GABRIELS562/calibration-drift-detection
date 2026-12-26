@@ -63,6 +63,9 @@ mlflowResources:
     # obvious memory fault.
     memory: 3Gi
 
+# Every alert links to docs/runbooks/<AlertName>.md at this base.
+runbookBaseUrl: "https://github.com/GABRIELS562/calibration-drift-detection/blob/main/docs/runbooks"
+
 # Prometheus Operator ServiceMonitor. kube-prometheus-stack is installed on
 # the cluster, so scraping is on.
 serviceMonitor:

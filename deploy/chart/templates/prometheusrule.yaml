@@ -19,6 +19,7 @@ spec:
           labels:
             severity: critical
           annotations:
+            runbook_url: "{{ .Values.runbookBaseUrl }}/SensorRejected.md"
             summary: "{{`{{ $value }}`}} sensor(s) rejected by the control rules"
             description: >-
               A control rule (1_3s or 2_2s) fired. A retraining candidate has
@@ -33,6 +34,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: "{{ .Values.runbookBaseUrl }}/SensorWarning.md"
             summary: "{{`{{ $value }}`}} sensor(s) under a control-chart warning"
             description: "A trend rule (4_1s or 10x) fired. Investigate; no action is forced."
 
@@ -45,6 +47,7 @@ spec:
           labels:
             severity: warning
           annotations:
+            runbook_url: "{{ .Values.runbookBaseUrl }}/CandidateAwaitingApprovalTooLong.md"
             summary: "{{`{{ $value }}`}} model candidate(s) pending approval for over 24h"
             description: "Promotion requires a human decision. Nothing is deployed until one is made."
 
@@ -54,6 +57,7 @@ spec:
           labels:
             severity: critical
           annotations:
+            runbook_url: "{{ .Values.runbookBaseUrl }}/NoApprovedModelServed.md"
             summary: "The service has no approved model loaded"
             description: "Readiness is false: predictions are refused with 503."
 
@@ -69,6 +73,7 @@ spec:
           labels:
             severity: critical
           annotations:
+            runbook_url: "{{ .Values.runbookBaseUrl }}/AuditVerificationFailed.md"
             summary: "The audit trail failed verification, or has not been verified for 2 days"
             description: >-
               drift_audit_chain_valid is 0 or the last verification is stale.
@@ -80,5 +85,6 @@ spec:
           labels:
             severity: critical
           annotations:
+            runbook_url: "{{ .Values.runbookBaseUrl }}/DriftServiceDown.md"
             summary: "The drift service is not being scraped"
 {{- end }}
