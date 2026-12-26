@@ -66,3 +66,18 @@ uv sync
 uv run pytest
 uv run ruff check .
 ```
+
+## License and data credit
+
+The code is released under the [MIT License](LICENSE).
+
+The dataset is **not** part of this repository and is not covered by that
+license. It is the Gas Sensor Array Drift Dataset, published by the UCI
+Machine Learning Repository under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):
+
+> Vergara, A. (2012). Gas Sensor Array Drift Dataset [Dataset]. UCI Machine
+> Learning Repository. https://doi.org/10.24432/C5RP6W
+
+The committed reference statistics in `data/reference/` are derived from
+batch 1 of that dataset.
