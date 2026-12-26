@@ -112,8 +112,8 @@ brings us to the limitation.
 
 The plan for this project anticipated substituting measured tokens-per-second,
 memory occupancy and cost-per-1,000-tokens from a GPU exercise on the
-homelab. **That is not possible on this hardware.** The GPU in `server1` is an
-NVIDIA MX450 with 2 GB of VRAM — it cannot hold a usefully sized model, let
+homelab. **That is not possible on this hardware.** The homelab host's only GPU
+is a laptop-class part with 2 GB of VRAM — it cannot hold a usefully sized model, let
 alone demonstrate prefill/decode disaggregation, which needs at least two
 GPUs to mean anything.
 

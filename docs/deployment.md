@@ -1,6 +1,6 @@
 # Deployment
 
-The system runs on a single-node K3s cluster on `server1`, deployed by
+The system runs on a single-node homelab K3s host, deployed by
 Argo CD from this repository. The cluster reconciles to what is committed
 here: a change made by hand in the cluster is reverted on the next sync,
 which is what makes the repository the record of what is running.
@@ -18,14 +18,14 @@ which is what makes the repository the record of what is running.
 The API mounts the evaluation volume **read-only**: it reports verdicts, it
 never writes them.
 
-## Why K3s and not the existing CRC
+## Why K3s and not the existing OpenShift Local cluster
 
-`server1` already hosts a CRC (OpenShift Local) VM for a separate demo. It
-was not reused: its cluster certificates expire about 30 days after the VM
-is stopped and it had been stopped for five weeks, so recovering it would
-have meant `crc delete` and a rebuild, putting an unrelated project at
-risk. K3s also costs ~500 MiB against CRC's ~12 GiB, leaving that VM's
-headroom intact.
+The host already ran an OpenShift Local (CRC) cluster for a separate
+project. It was not reused: its cluster certificates expire about 30 days
+after the VM is stopped and it had been stopped for five weeks, so
+recovering it would have meant deleting and rebuilding it, putting an
+unrelated project at risk. K3s also costs ~500 MiB against CRC's ~12 GiB,
+leaving that VM's headroom intact.
 
 ## Installation
 
@@ -39,8 +39,8 @@ curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="\
   --write-kubeconfig-mode 644" sh -
 ```
 
-- `--https-listen-port 6444` — `6443` is an nginx stream proxy for the CRC VM.
-- `--disable traefik` — nginx owns `:80` and `:443` for other sites on this host.
+- `--https-listen-port 6444` — `6443` was already taken by an existing service on the host.
+- `--disable traefik` — the host's existing reverse proxy already owns `:80` and `:443`.
 - `--disable servicelb` — services are reached by NodePort.
 
 Then Argo CD, the monitoring stack, and the application:
@@ -109,7 +109,7 @@ not catch:
   credential — at which point it becomes worth doing, and it is the next
   security task.
 - **MLflow and the API are exposed by NodePort with no authentication**,
-  reachable by anyone on the LAN or the Tailnet. Acceptable for a
+  reachable by anyone on the host's private network or VPN. Acceptable for a
   single-operator homelab; not acceptable anywhere else. An ingress with
   authentication is the fix.
 - **A newly approved model needs a pod restart.** The serving state is

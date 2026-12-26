@@ -27,10 +27,17 @@ mlflow:
   # the memory footprint predictable on a single SQLite backend.
   workers: 2
   # MLflow 3 rejects unrecognised Host headers (DNS-rebinding protection).
-  # Its default allowlist is localhost plus RFC1918, and Tailscale addresses
-  # are CGNAT (100.64.0.0/10), so the node's Tailscale address is named
-  # explicitly. Widen this list deliberately; do not use --disable-security.
-  allowedHosts: "localhost:5000,127.0.0.1:5000,localhost:30500,127.0.0.1:30500,100.89.153.112:30500,calibration-drift-mlflow:5000,calibration-drift-mlflow.calibration-drift.svc.cluster.local:5000"
+  # Passing --allowed-hosts replaces its default allowlist, so every name
+  # the registry is reached by must be listed. Widen this deliberately; do
+  # not use --disable-security.
+  allowedHosts: "localhost:5000,127.0.0.1:5000,localhost:30500,127.0.0.1:30500,calibration-drift-mlflow:5000,calibration-drift-mlflow.calibration-drift.svc.cluster.local:5000"
+  # Site-specific hosts appended to the list above, such as the node's
+  # VPN address (e.g. "<node-vpn-ip>:30500"; VPN addresses in CGNAT space,
+  # 100.64.0.0/10, are outside MLflow's RFC1918 default). Deliberately
+  # empty in git: set it on the live Argo CD Application
+  #   argocd app set calibration-drift -p mlflow.extraAllowedHosts=<host:port>
+  # so a deployment address is not published with the chart.
+  extraAllowedHosts: ""
 
 resources:
   requests:
