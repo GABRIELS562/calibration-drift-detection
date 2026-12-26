@@ -14,6 +14,7 @@ deterministic template renders the same facts. The record cannot depend on
 a third party's uptime.
 """
 
+import os
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -137,7 +138,13 @@ def _record_cost(input_tokens: int, output_tokens: int) -> None:
 
 
 def default_client() -> Any | None:
-    """An Anthropic client, or None when no credentials are configured."""
+    """An Anthropic client, or None when no credentials are configured.
+
+    An empty key counts as none: CI passes ``secrets.ANTHROPIC_API_KEY``,
+    which is an empty string when the secret is not set.
+    """
+    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        return None
     try:
         import anthropic
 

@@ -80,6 +80,18 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Advisory only. It runs after the verdict and exit code above are
+      # final, cannot fail the job (continue-on-error), and nothing reads
+      # it. Without the ANTHROPIC_API_KEY secret it uses the deterministic
+      # template and says so.
+      - name: Advisory summary (not used for any decision)
+        if: always() && steps.pipeline.outcome == 'success'
+        continue-on-error: true
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          BATCH: ${{ inputs.batch || '7' }}
+        run: uv run python -m drift.advisory --batch "$BATCH" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Publish the audit trail
         if: always() && steps.audit_fetch.outcome == 'success'
         uses: ./.github/actions/audit-log
