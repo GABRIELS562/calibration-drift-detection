@@ -26,8 +26,8 @@ spec:
           securityContext: {{- toYaml .Values.podSecurityContext | nindent 12 }}
           containers:
             - name: verify
-              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              image: {{ include "calibration-drift.image" . | quote }}
+              imagePullPolicy: {{ include "calibration-drift.imagePullPolicy" . }}
               securityContext: {{- toYaml .Values.containerSecurityContext | nindent 16 }}
               env:
                 - name: AUDIT_LOG_URL

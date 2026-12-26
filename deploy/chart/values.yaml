@@ -1,7 +1,11 @@
 image:
   repository: ghcr.io/gabriels562/calibration-drift-detection
+  # Written by the image workflow after a build passes its scan (ADR-0008).
+  # Do not edit by hand: a digest names exactly one image, and this line is
+  # the record of which one is deployed. The pull policy follows from it.
+  digest: ""
+  # Fallback only, for a chart that has never been pinned; pulled Always.
   tag: main
-  pullPolicy: IfNotPresent
 
 replicaCount: 1
 

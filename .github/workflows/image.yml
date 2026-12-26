@@ -1,8 +1,17 @@
 name: image
 
-# Builds the serving image and pushes it to ghcr.io. Argo CD pulls the chart
-# from this repository and the image from the registry; nothing here has
-# credentials for the cluster, so a compromised CI run cannot deploy.
+# Builds the serving image, pushes it to ghcr.io, and pins its digest in the
+# Helm values (ADR-0008). Argo CD pulls the chart from this repository and
+# the image from the registry; nothing here has credentials for the
+# cluster, so a compromised CI run cannot deploy. It can only propose a
+# digest in git, where the change is visible and revertible.
+#
+# Loop guards for the pin commit:
+# - `paths` below does not include deploy/**, so a commit that only changes
+#   values.yaml never matches this workflow;
+# - pushes made with GITHUB_TOKEN do not trigger workflows at all;
+# - the build job also skips commits made by the bot, in case either of
+#   the above ever changes.
 
 on:
   push:
@@ -15,9 +24,7 @@ on:
       - ".github/workflows/image.yml"
   workflow_dispatch:
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 env:
   REGISTRY: ghcr.io
@@ -26,6 +33,12 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    if: github.actor != 'github-actions[bot]'
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,7 +59,8 @@ jobs:
             type=sha,format=long
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - uses: docker/build-push-action@v6
+      - id: push
+        uses: docker/build-push-action@v6
         with:
           context: .
           push: true
@@ -54,3 +68,49 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  pin:
+    # Only images built from main are deployable.
+    if: github.ref == 'refs/heads/main'
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: pin-digest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Commit the digest to the Helm values
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::build produced no usable digest: '$DIGEST'"
+            exit 1
+          fi
+          git config user.name "calibration-drift-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3; do
+            git pull --quiet --rebase origin main
+            sed -i -E "s|^(  digest: ).*$|\1\"$DIGEST\"|" deploy/chart/values.yaml
+            if git diff --quiet; then
+              echo "values.yaml already pins $DIGEST"
+              exit 0
+            fi
+            git add deploy/chart/values.yaml
+            git commit -q -m "chore(deploy): pin image ${DIGEST:0:19}" \
+              -m "Built from ${GITHUB_SHA} by image run ${GITHUB_RUN_ID}."
+            if git push --quiet origin HEAD:main; then
+              echo "### Pinned \`$DIGEST\`" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            git reset --quiet --hard origin/main
+            sleep $((attempt * 5))
+          done
+          echo "::error::could not push the digest pin after 3 attempts"
+          exit 1
