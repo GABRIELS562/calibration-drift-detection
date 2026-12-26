@@ -1,10 +1,11 @@
 name: image
 
-# Builds the serving image, pushes it to ghcr.io, and pins its digest in the
-# Helm values (ADR-0008). Argo CD pulls the chart from this repository and
-# the image from the registry; nothing here has credentials for the
-# cluster, so a compromised CI run cannot deploy. It can only propose a
-# digest in git, where the change is visible and revertible.
+# Builds the serving image, pushes it to ghcr.io, scans it, and pins its
+# digest in the Helm values only if the scan passes (ADR-0008). Argo CD
+# pulls the chart from this repository and the image from the registry;
+# nothing here has credentials for the cluster, so a compromised CI run
+# cannot deploy. It can only propose a digest in git, where the change is
+# visible and revertible.
 #
 # Loop guards for the pin commit:
 # - `paths` below does not include deploy/**, so a commit that only changes
@@ -39,8 +40,13 @@ jobs:
       packages: write
     outputs:
       digest: ${{ steps.push.outputs.digest }}
+      image: ${{ env.REGISTRY }}/${{ steps.repo.outputs.lower }}@${{ steps.push.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
+
+      # Registry paths must be lower case; the repository owner is not.
+      - id: repo
+        run: echo "lower=${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -68,11 +74,54 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+          # Build attestations stored with the image: an SBOM and SLSA
+          # provenance (which workflow, commit and inputs built it).
+          sbom: true
+          provenance: mode=max
+
+  scan:
+    # The supply-chain gate. An image with a fixable CRITICAL or HIGH
+    # vulnerability fails here, so the pin job never runs and its digest
+    # never reaches values.yaml: it is pushed to the registry but never
+    # deployed (ADR-0008).
+    needs: [build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.build.outputs.image }}
+      TRIVY: docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - name: Vulnerability scan (fails on fixable CRITICAL/HIGH)
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD "$TRIVY" image \
+            --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed \
+            --exit-code 1 --no-progress "$IMAGE"
+
+      - name: SBOM (SPDX)
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p sbom
+          docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD -v "$PWD/sbom:/out" "$TRIVY" \
+            image --format spdx-json --output /out/sbom.spdx.json --no-progress "$IMAGE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          # Artifact names cannot contain ':', so key it by commit; the
+          # SPDX document itself names the image digest.
+          name: sbom-${{ github.sha }}
+          path: sbom/sbom.spdx.json
 
   pin:
     # Only images built from main are deployable.
     if: github.ref == 'refs/heads/main'
-    needs: [build]
+    needs: [build, scan]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -78,3 +78,12 @@ def test_build_and_pin_hold_only_the_permissions_they_need() -> None:
 
     assert workflow["permissions"] == {}
     assert workflow["jobs"]["build"]["permissions"] == {"contents": "read", "packages": "write"}
+
+
+def test_an_image_is_pinned_only_after_its_scan_passes() -> None:
+    jobs = _image_workflow()["jobs"]
+    scan = "\n".join(step.get("run", "") for step in jobs["scan"]["steps"])
+
+    assert "scan" in jobs["pin"]["needs"]
+    assert "--exit-code 1" in scan and "--severity CRITICAL,HIGH" in scan
+    assert jobs["scan"]["permissions"] == {"contents": "read", "packages": "read"}

@@ -18,5 +18,17 @@ jobs:
         run: uv run ruff check .
       - name: Format check
         run: uv run ruff format --check .
+      # helm is needed by tests/test_chart_security.py, which renders the
+      # chart and checks every container's hardening.
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.2.3
+      - name: Chart lint
+        run: helm lint deploy/chart
+      - name: Workflow lint
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            docker.io/rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 \
+            -color
       - name: Tests
         run: uv run pytest -q

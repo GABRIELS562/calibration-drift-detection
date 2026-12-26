@@ -36,6 +36,8 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: mlflow
           image: {{ .Values.mlflow.image }}
@@ -55,10 +57,18 @@ spec:
           ports:
             - name: http
               containerPort: {{ .Values.mlflow.port }}
+          # Read-only like every other container: the registry writes only to
+          # its volume and to /tmp (gunicorn worker files), and HOME points
+          # at /tmp for anything that caches under it. Verified against the
+          # pinned server image with a registry write and model reload.
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
           startupProbe:
             httpGet:
               path: /health
@@ -93,10 +103,15 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /mlflow
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-mlflow
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
 ---
 apiVersion: v1
 kind: Service
