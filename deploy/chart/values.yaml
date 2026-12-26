@@ -90,6 +90,14 @@ evaluate:
   storage: 2Gi
   datasetUrl: "https://archive.ics.uci.edu/static/public/224/gas+sensor+array+drift+dataset.zip"
 
+# Daily, independent verification of the published audit trail (see
+# templates/audit-verify-cronjob.yaml). Needs evaluate.enabled for the
+# shared volume.
+auditVerify:
+  enabled: true
+  schedule: "30 5 * * *"
+  logUrl: "https://raw.githubusercontent.com/GABRIELS562/calibration-drift-detection/audit-log/audit.jsonl"
+
 evaluateResources:
   requests:
     cpu: 200m

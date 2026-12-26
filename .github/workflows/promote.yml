@@ -23,19 +23,34 @@ on:
         options: [promote, reject]
         default: promote
 
+# contents: write and nothing else — needed only to append to the
+# audit-log branch (.github/actions/audit-log).
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   approve:
     runs-on: ubuntu-latest
     environment: production   # <- the gate; requires a reviewer
+    # One writer to the audit trail at a time, across every workflow that
+    # appends to it. A running job is never cancelled. GitHub keeps only one
+    # *pending* run per group, so a third run queued behind two replaces the
+    # second; see docs/audit-trail.md.
+    concurrency:
+      group: audit-log
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - run: uv sync --locked
+
+      - name: Restore the audit trail
+        id: audit_fetch
+        uses: ./.github/actions/audit-log
+        with:
+          mode: fetch
 
       # Inputs reach the shell only as environment variables, never as
       # ${{ }} expressions inside `run:` — an expression is pasted into the
@@ -60,3 +75,17 @@ jobs:
           esac
           uv run python -m drift.cli "$command" "$VERSION" --reason "$REASON"
           uv run python -m drift.cli status | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the audit trail
+        if: always() && steps.audit_fetch.outcome == 'success'
+        uses: ./.github/actions/audit-log
+        with:
+          mode: publish
+
+      - name: Keep a second copy of the audit trail
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-promote-${{ github.run_id }}
+          path: audit/
+          if-no-files-found: ignore

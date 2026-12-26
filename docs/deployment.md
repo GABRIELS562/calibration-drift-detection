@@ -12,6 +12,7 @@ which is what makes the repository the record of what is running.
 | Serving API | Deployment, 1 replica, non-root, read-only rootfs | NodePort `30800` |
 | MLflow (registry + tracking) | Deployment + 5 Gi PVC, `Recreate` strategy | NodePort `30500` |
 | Drift evaluation | CronJob, weekly, writes to a 2 Gi PVC | — |
+| Audit verification | CronJob, daily, verifies the published `audit-log` trail and writes the result to the same PVC ([audit-trail.md](audit-trail.md)) | — |
 | Prometheus / Grafana / Alertmanager | `kube-prometheus-stack` | `30900` / `30300` / `30930` |
 | Argo CD | `argocd` namespace | port-forward |
 

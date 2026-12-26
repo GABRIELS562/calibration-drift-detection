@@ -11,19 +11,34 @@ on:
         description: Why production is being rolled back
         required: true
 
+# contents: write and nothing else — needed only to append to the
+# audit-log branch (.github/actions/audit-log).
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   rollback:
     runs-on: ubuntu-latest
     environment: production
+    # One writer to the audit trail at a time, across every workflow that
+    # appends to it. A running job is never cancelled. GitHub keeps only one
+    # *pending* run per group, so a third run queued behind two replaces the
+    # second; see docs/audit-trail.md.
+    concurrency:
+      group: audit-log
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
       - run: uv sync --locked
+
+      - name: Restore the audit trail
+        id: audit_fetch
+        uses: ./.github/actions/audit-log
+        with:
+          mode: fetch
       # The reason reaches the shell as an environment variable, never as a
       # ${{ }} expression inside `run:` (script injection).
       - name: Roll back production
@@ -34,3 +49,17 @@ jobs:
         run: |
           uv run python -m drift.cli rollback --reason "$REASON"
           uv run python -m drift.cli status | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the audit trail
+        if: always() && steps.audit_fetch.outcome == 'success'
+        uses: ./.github/actions/audit-log
+        with:
+          mode: publish
+
+      - name: Keep a second copy of the audit trail
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-rollback-${{ github.run_id }}
+          path: audit/
+          if-no-files-found: ignore

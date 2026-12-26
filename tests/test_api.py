@@ -192,3 +192,66 @@ def test_predict_returns_503_not_500_without_a_registry(unreachable_registry) ->
     response = unreachable_registry.post("/predict", json={"features": row})
 
     assert response.status_code == 503
+
+
+# --- audit verification gauges ---------------------------------------------
+
+
+def _verification(tmp_path, monkeypatch, **fields):
+    import json
+
+    path = tmp_path / "audit" / "verification.json"
+    monkeypatch.setattr("drift.api.AUDIT_VERIFICATION_PATH", path)
+    if fields:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(fields))
+
+
+def test_metrics_report_a_verified_audit_chain(client, tmp_path, monkeypatch) -> None:
+    c, _ = client
+    _verification(
+        tmp_path,
+        monkeypatch,
+        valid=True,
+        entries=7,
+        verified_at="2026-12-01T06:00:00+00:00",
+        source="audit.jsonl",
+        error=None,
+    )
+
+    text = c.get("/metrics").text
+
+    assert "drift_audit_chain_valid 1" in text
+    assert "drift_audit_entries 7" in text
+    assert "drift_audit_verified_timestamp_seconds 1796104800" in text
+
+
+def test_metrics_report_a_broken_audit_chain(client, tmp_path, monkeypatch) -> None:
+    c, _ = client
+    _verification(
+        tmp_path,
+        monkeypatch,
+        valid=False,
+        entries=0,
+        verified_at="2026-12-01T06:00:00+00:00",
+        source="audit.jsonl",
+        error="entry 3: contents do not match its hash",
+    )
+
+    assert "drift_audit_chain_valid 0" in c.get("/metrics").text
+
+
+def test_metrics_omit_audit_gauges_before_any_verification(client, tmp_path, monkeypatch) -> None:
+    c, _ = client
+    _verification(tmp_path, monkeypatch)  # no file written
+
+    assert "drift_audit_chain_valid" not in c.get("/metrics").text
+
+
+def test_a_corrupt_verification_result_reads_as_a_failure(client, tmp_path, monkeypatch) -> None:
+    c, _ = client
+    path = tmp_path / "verification.json"
+    path.write_text("{not json")
+    monkeypatch.setattr("drift.api.AUDIT_VERIFICATION_PATH", path)
+
+    assert "drift_audit_chain_valid 0" in c.get("/metrics").text

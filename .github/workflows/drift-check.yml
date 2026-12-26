@@ -15,12 +15,21 @@ on:
   schedule:
     - cron: "0 6 * * 1"  # Mondays 06:00 UTC — the "new run arrived" simulation
 
+# contents: write and nothing else — needed only to append to the
+# audit-log branch (.github/actions/audit-log).
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   check:
     runs-on: ubuntu-latest
+    # One writer to the audit trail at a time, across every workflow that
+    # appends to it. A running job is never cancelled. GitHub keeps only one
+    # *pending* run per group, so a third run queued behind two replaces the
+    # second; see docs/audit-trail.md.
+    concurrency:
+      group: audit-log
+      cancel-in-progress: false
     outputs:
       candidate_pending: ${{ steps.pipeline.outputs.candidate_pending }}
     steps:
@@ -29,6 +38,12 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --locked
+
+      - name: Restore the audit trail
+        id: audit_fetch
+        uses: ./.github/actions/audit-log
+        with:
+          mode: fetch
 
       - name: Fetch dataset
         run: |
@@ -64,6 +79,20 @@ jobs:
             cat pipeline.log
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish the audit trail
+        if: always() && steps.audit_fetch.outcome == 'success'
+        uses: ./.github/actions/audit-log
+        with:
+          mode: publish
+
+      - name: Keep a second copy of the audit trail
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-drift-check-${{ github.run_id }}
+          path: audit/
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,0 +1,65 @@
+{{- if and .Values.auditVerify.enabled .Values.evaluate.enabled }}
+# Independent verification of the audit trail, in the cluster rather than
+# in CI: it fetches the published log from the audit-log branch, verifies
+# the hash chain, and writes the outcome to the volume the API reads. The
+# API turns that into drift_audit_* gauges, and AuditVerificationFailed
+# fires on a broken chain or on a verification that has stopped running.
+#
+# A failed fetch writes nothing, so a network fault is not reported as
+# tampering; the staleness half of the alert catches it instead.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ .Release.Name }}-audit-verify
+  labels: {{- include "calibration-drift.labels" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.auditVerify.schedule | quote }}
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext: {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: verify
+              image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              securityContext: {{- toYaml .Values.containerSecurityContext | nindent 16 }}
+              env:
+                - name: AUDIT_LOG_URL
+                  value: {{ .Values.auditVerify.logUrl | quote }}
+              command: ["/bin/sh", "-c"]
+              args:
+                - |
+                  set -eu
+                  python -c "
+                  import os, urllib.request
+                  with urllib.request.urlopen(os.environ['AUDIT_LOG_URL'], timeout=60) as r:
+                      open('/tmp/audit.jsonl', 'wb').write(r.read())
+                  "
+                  python -m drift.cli verify-audit --path /tmp/audit.jsonl \
+                    --result /app/artifacts/audit/verification.json
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 256Mi
+                limits:
+                  cpu: 500m
+                  memory: 512Mi
+              volumeMounts:
+                - name: artifacts
+                  mountPath: /app/artifacts
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: artifacts
+              persistentVolumeClaim:
+                claimName: {{ .Release.Name }}-artifacts
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi
+{{- end }}

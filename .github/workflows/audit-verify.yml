@@ -1,0 +1,55 @@
+name: audit-verify
+
+# Independent, scheduled verification of the published audit trail. It
+# checks the whole history of the audit-log branch, not only its tip: every
+# commit's log must verify, and must be the previous commit's log plus new
+# lines. A trail that was rewritten and re-chained passes a tip-only check
+# and fails this one. Any failure fails the run, which notifies the
+# repository owner.
+
+on:
+  schedule:
+    - cron: "0 5 * * *"  # daily, before the in-cluster verification
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --locked
+
+      - name: The committed sample still verifies
+        run: uv run python -m drift.cli verify-audit --path docs/audit-trail-example.jsonl
+
+      - name: Every commit on audit-log only appended to the trail
+        run: |
+          set -euo pipefail
+          if ! git ls-remote --exit-code --heads origin audit-log >/dev/null; then
+            echo "::error::the audit-log branch does not exist; nothing to verify"
+            exit 1
+          fi
+          git fetch --no-tags origin +refs/heads/audit-log:refs/remotes/origin/audit-log
+          previous="$RUNNER_TEMP/previous.jsonl"
+          current="$RUNNER_TEMP/current.jsonl"
+          : > "$previous"
+          commits=0
+          for commit in $(git rev-list --reverse --first-parent origin/audit-log); do
+            git show "$commit:audit.jsonl" > "$current"
+            uv run python -m drift.cli verify-audit --path "$current" --extends "$previous" \
+              || { echo "::error::audit-log commit $commit broke the chain"; exit 1; }
+            cp "$current" "$previous"
+            commits=$((commits + 1))
+          done
+          {
+            echo "### Audit trail verified"
+            echo
+            echo "$commits commits on \`audit-log\`, each an append-only extension of the last;"
+            echo "$(wc -l < "$current" | tr -d ' ') entries in the current trail."
+          } >> "$GITHUB_STEP_SUMMARY"

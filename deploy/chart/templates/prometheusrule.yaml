@@ -57,6 +57,23 @@ spec:
             summary: "The service has no approved model loaded"
             description: "Readiness is false: predictions are refused with 503."
 
+        # The audit trail is the evidence for every claim the system makes.
+        # Fires when the published chain fails verification, or when no
+        # verification has succeeded for two days (the job stopped running,
+        # or cannot fetch the log) — silence is not proof of integrity.
+        - alert: AuditVerificationFailed
+          expr: >-
+            drift_audit_chain_valid == 0
+            or (time() - drift_audit_verified_timestamp_seconds) > 172800
+          for: 5m
+          labels:
+            severity: critical
+          annotations:
+            summary: "The audit trail failed verification, or has not been verified for 2 days"
+            description: >-
+              drift_audit_chain_valid is 0 or the last verification is stale.
+              Treat the audit-log branch as untrusted until the cause is known.
+
         - alert: DriftServiceDown
           expr: up{job="calibration-drift"} == 0
           for: 5m

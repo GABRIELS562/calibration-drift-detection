@@ -1,0 +1,74 @@
+name: audit-log
+description: >-
+  Keep the hash-chained audit trail on the audit-log branch. `fetch` restores
+  the published log into audit/ and verifies it before the job writes to it.
+  `publish` verifies the result, checks it only grew, and pushes it back as a
+  normal (never forced) push.
+
+# The calling job must declare `permissions: contents: write` and
+# `concurrency: {group: audit-log, cancel-in-progress: false}`, so two runs
+# cannot append to the same tip. If one does race, the second push is a
+# non-fast-forward and is rejected: the run fails, and its entries survive
+# in the workflow artifact rather than overwriting the first run's.
+
+inputs:
+  mode:
+    description: fetch or publish
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Fetch and verify the published audit log
+      if: inputs.mode == 'fetch'
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p audit
+        before="$RUNNER_TEMP/audit-before.jsonl"
+        if git ls-remote --exit-code --heads origin audit-log >/dev/null; then
+          git fetch --no-tags --depth=1 origin +refs/heads/audit-log:refs/remotes/origin/audit-log
+          git show origin/audit-log:audit.jsonl > audit/audit.jsonl
+          uv run python -m drift.cli verify-audit --path audit/audit.jsonl
+          echo "AUDIT_BASE=$(git rev-parse origin/audit-log)" >> "$GITHUB_ENV"
+        else
+          status=$?
+          if [ "$status" -ne 2 ]; then
+            echo "::error::could not reach origin to fetch the audit log"
+            exit "$status"
+          fi
+          echo "::notice::audit-log branch does not exist yet; starting a new trail"
+          rm -f audit/audit.jsonl
+          echo "AUDIT_BASE=none" >> "$GITHUB_ENV"
+        fi
+        cp audit/audit.jsonl "$before" 2>/dev/null || : > "$before"
+
+    - name: Verify, then append-only push to audit-log
+      if: inputs.mode == 'publish'
+      shell: bash
+      run: |
+        set -euo pipefail
+        before="$RUNNER_TEMP/audit-before.jsonl"
+        if [ ! -f audit/audit.jsonl ] || cmp -s audit/audit.jsonl "$before"; then
+          echo "No new audit entries in this run."
+          exit 0
+        fi
+        uv run python -m drift.cli verify-audit --path audit/audit.jsonl --extends "$before"
+
+        branch="$RUNNER_TEMP/audit-log-branch"
+        if [ "$AUDIT_BASE" = none ]; then
+          git worktree add --detach "$branch"
+          git -C "$branch" checkout --orphan audit-log
+          git -C "$branch" rm -rfq --ignore-unmatch .
+        else
+          git worktree add --detach "$branch" "$AUDIT_BASE"
+        fi
+        cp audit/audit.jsonl "$branch/audit.jsonl"
+        git -C "$branch" add audit.jsonl
+        git -C "$branch" \
+          -c user.name="calibration-drift-bot" \
+          -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+          commit -q -m "audit: append from ${GITHUB_WORKFLOW} run ${GITHUB_RUN_ID}"
+        # A normal push: rejected, never overwritten, if the branch moved.
+        git -C "$branch" push origin HEAD:refs/heads/audit-log
+        echo "Published $(wc -l < audit/audit.jsonl | tr -d ' ') audit entries to audit-log."
