@@ -40,9 +40,16 @@ jobs:
         id: pipeline
         env:
           MLFLOW_TRACKING_URI: ${{ vars.MLFLOW_TRACKING_URI || 'sqlite:///mlflow.db' }}
+          # Passed as an environment variable, never as a ${{ }} expression
+          # inside `run:` (script injection). Scheduled runs have no inputs.
+          BATCH: ${{ inputs.batch || '7' }}
         run: |
+          if ! [[ "$BATCH" =~ ^([2-9]|10)$ ]]; then
+            echo "::error::batch must be an integer from 2 to 10"
+            exit 2
+          fi
           set +e
-          uv run python -m drift.pipeline --batch "${{ inputs.batch || 7 }}" | tee pipeline.log
+          uv run python -m drift.pipeline --batch "$BATCH" | tee pipeline.log
           code=${PIPESTATUS[0]}
           set -e
           if [ "$code" = "10" ]; then
@@ -51,7 +58,7 @@ jobs:
             exit "$code"
           fi
           {
-            echo "### Drift check — batch ${{ inputs.batch || 7 }}"
+            echo "### Drift check — batch $BATCH"
             echo
             echo '```'
             cat pipeline.log

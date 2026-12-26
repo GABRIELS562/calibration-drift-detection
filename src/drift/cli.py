@@ -11,6 +11,7 @@ GitHub user who approved the deployment), but never to an anonymous value.
 
 import argparse
 import os
+import re
 import sys
 from typing import Final
 
@@ -27,6 +28,14 @@ from drift.registry import (
 from drift.train import DEFAULT_TRACKING_URI
 
 _STATUS_WIDTH: Final = 16
+_VERSION_PATTERN: Final = re.compile(r"[1-9][0-9]*")
+
+
+def _model_version(value: str) -> str:
+    """Registry versions are positive integers; refuse anything else at the boundary."""
+    if not _VERSION_PATTERN.fullmatch(value):
+        raise argparse.ArgumentTypeError(f"version must be a positive integer, got {value!r}")
+    return value
 
 
 def _set_tracking_uri() -> None:
@@ -70,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     for name, help_text in actions:
         p = sub.add_parser(name, help=help_text)
-        p.add_argument("version")
+        p.add_argument("version", type=_model_version)
         p.add_argument("--actor", default=os.environ.get("DRIFT_ACTOR", ""))
         p.add_argument("--reason", required=True)
     p = sub.add_parser("rollback", help="restore the previous approved version")
