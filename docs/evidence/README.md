@@ -27,8 +27,8 @@ so it changes nothing in your checkout.
 
 ## Captures to make by hand
 
-Save each file under `docs/evidence/` with exactly this name. The README
-gallery links to these names.
+Save each file under `docs/evidence/` with exactly this name, then link
+the ones you want shown from the README's five-minute tour.
 
 | File | Where | What must be visible |
 |---|---|---|
