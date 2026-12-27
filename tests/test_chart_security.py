@@ -39,6 +39,11 @@ def _pod_specs(manifests: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any
     return specs
 
 
+def _containers(spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """Init containers run with the same volumes and must be just as locked down."""
+    return [*spec.get("initContainers", []), *spec["containers"]]
+
+
 def test_every_workload_is_covered(manifests) -> None:
     names = sorted(name for name, _ in _pod_specs(manifests))
 
@@ -55,7 +60,7 @@ def test_pods_run_as_non_root_with_the_default_seccomp_profile(manifests) -> Non
 
 def test_containers_are_read_only_unprivileged_and_drop_all_capabilities(manifests) -> None:
     for name, spec in _pod_specs(manifests):
-        for container in spec["containers"]:
+        for container in _containers(spec):
             sc = container["securityContext"]
             where = f"{name}/{container['name']}"
             assert sc["readOnlyRootFilesystem"] is True, where
@@ -67,7 +72,7 @@ def test_containers_are_read_only_unprivileged_and_drop_all_capabilities(manifes
 
 def test_containers_have_cpu_and_memory_limits(manifests) -> None:
     for name, spec in _pod_specs(manifests):
-        for container in spec["containers"]:
+        for container in _containers(spec):
             limits = container["resources"]["limits"]
             assert {"cpu", "memory"} <= limits.keys(), f"{name}/{container['name']}"
 
@@ -99,3 +104,20 @@ def test_workloads_deploy_by_digest_when_one_is_pinned() -> None:
     ]
 
     assert images and all(image.endswith("@" + digest) for image in images)
+
+
+def test_the_registry_is_backed_up_before_any_schema_migration(manifests) -> None:
+    mlflow = next(spec for name, spec in _pod_specs(manifests) if name == "t-mlflow")
+    script = mlflow["initContainers"][0]["args"][0]
+
+    assert script.index("src.backup(dst)") < script.index("mlflow db upgrade")
+    assert mlflow["initContainers"][0]["image"] == mlflow["containers"][0]["image"]
+
+
+def test_registry_calls_fail_fast_so_probes_never_block(manifests) -> None:
+    """MLflow's defaults retry for about 4 minutes; a probe must not wait that long."""
+    api = next(spec for name, spec in _pod_specs(manifests) if name == "t")
+    env = {e["name"]: e.get("value") for e in api["containers"][0]["env"]}
+
+    assert env["MLFLOW_HTTP_REQUEST_MAX_RETRIES"] == "0"
+    assert int(env["MLFLOW_HTTP_REQUEST_TIMEOUT"]) <= 10

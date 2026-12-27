@@ -73,6 +73,66 @@ kubectl -n calibration-drift create job manual --from=cronjob/calibration-drift-
 A newly approved model is picked up on pod start:
 `kubectl -n calibration-drift rollout restart deploy/calibration-drift`.
 
+## Upgrading MLflow
+
+The registry holds every approval, so its upgrades are deliberate:
+
+1. Change `mlflow.image` in `values.yaml` **and** the `mlflow` version in
+   `uv.lock` together. Client and server must match (fault 3 below).
+2. On the next start, the `backup-and-migrate` init container copies
+   `mlflow.db` to `/mlflow/backups/mlflow.db.before-v<new version>`, then
+   runs `mlflow db upgrade`. It takes one backup per version, so restarts do
+   not pile up copies.
+3. A newer schema cannot be opened by the older server. **To roll back an
+   MLflow upgrade**, revert the image change *and* restore the backup:
+
+```bash
+# 1. stop the registry so nothing writes during the restore
+kubectl -n calibration-drift scale deploy/calibration-drift-mlflow --replicas=0
+
+# 2. swap the backup in, keeping the migrated file alongside it
+VERSION=3.19.0   # the version whose upgrade is being undone
+kubectl -n calibration-drift apply -f - <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: mlflow-restore
+spec:
+  restartPolicy: Never
+  securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+  containers:
+    - name: restore
+      image: busybox:1.37
+      command: ["sh", "-c"]
+      args:
+        - cp /mlflow/mlflow.db /mlflow/mlflow.db.after-v${VERSION} &&
+          cp /mlflow/backups/mlflow.db.before-v${VERSION} /mlflow/mlflow.db &&
+          echo restored
+      securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+      volumeMounts: [{name: data, mountPath: /mlflow}]
+  volumes:
+    - name: data
+      persistentVolumeClaim: {claimName: calibration-drift-mlflow}
+EOF
+kubectl -n calibration-drift logs -f pod/mlflow-restore    # expect "restored"
+kubectl -n calibration-drift delete pod mlflow-restore
+
+# 3. put the old server back through git; Argo CD syncs it and scales it up
+git revert <the commit that changed mlflow.image>
+```
+
+The backup-and-migrate step is tested locally (below). This restore
+procedure has not been run against the live cluster. Rehearse it on a copy
+of the volume before relying on it.
+
+Approvals made between the upgrade and the restore exist only in the
+"after" copy. The audit trail on the `audit-log` branch still records them,
+so reapply them through the promote workflow.
+
+Tested locally with the pinned images: a 3.16.1 registry is backed up and
+migrated by 3.19.0, the backup opens with 3.16.1, and the migrated database
+starts on 3.19.0 with no further migration.
+
 ## What this deployment taught us
 
 Five faults that only appeared once it ran on real infrastructure. Each is
@@ -113,7 +173,11 @@ not catch:
   reachable by anyone on the host's private network or VPN. Acceptable for a
   single-operator homelab; not acceptable anywhere else. An ingress with
   authentication is the fix.
-- **A newly approved model needs a pod restart.** The serving state is
-  cached at startup rather than watched.
+- **Promoting a new version needs a pod restart.** Until a model is
+  approved the API retries the registry on every probe and becomes ready on
+  its own (`test_the_api_becomes_ready_once_a_model_is_approved_without_a_restart`).
+  Once a model is loaded it is kept, so a *later* promotion or rollback is
+  only served after
+  `kubectl -n calibration-drift rollout restart deploy/calibration-drift`.
 - **Single node.** No availability story; the node is a single point of
   failure and the PVCs are `local-path`.

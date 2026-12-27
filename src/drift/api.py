@@ -68,21 +68,34 @@ NOT_READY: Final = ServingState(None, None, None)
 
 
 @lru_cache(maxsize=1)
+def _load_state() -> ServingState:
+    """Load the approved model. Raises on any failure, so failures are not cached."""
+    client = mlflow.MlflowClient()
+    version = client.get_model_version_by_alias(MODEL_NAME, PRODUCTION_ALIAS)
+    model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}@{PRODUCTION_ALIAS}")
+    return ServingState(model, str(version.version), version.tags.get("dataset_sha256", "unknown"))
+
+
 def get_state() -> ServingState:
-    """Load the approved model once. Cleared by ``get_state.cache_clear()``.
+    """The served model, loaded once it succeeds. Reset by ``get_state.cache_clear()``.
 
     Every failure degrades to "not ready" rather than raising: an
     unreachable registry must make the readiness probe answer ``false``,
-    not return 500. Constructing the client is inside the guard because it
-    opens the backend connection and can fail on its own.
+    not return 500. A failure is *not* remembered, so the next probe tries
+    again. At deploy time the API often starts before the registry is up or
+    before anything is approved, and it must become ready on its own when
+    that changes, not wait for a restart. Registry calls are bounded by
+    MLFLOW_HTTP_REQUEST_* in the chart so a probe never blocks for minutes.
+    A *successful* load is kept: promoting a new version still needs a pod
+    restart (docs/deployment.md, known limitations).
     """
     try:
-        client = mlflow.MlflowClient()
-        version = client.get_model_version_by_alias(MODEL_NAME, PRODUCTION_ALIAS)
-        model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}@{PRODUCTION_ALIAS}")
+        return _load_state()
     except Exception:
         return NOT_READY
-    return ServingState(model, str(version.version), version.tags.get("dataset_sha256", "unknown"))
+
+
+get_state.cache_clear = _load_state.cache_clear  # type: ignore[attr-defined]
 
 
 def _latest_verdict() -> dict[str, Any]:
