@@ -58,6 +58,14 @@ kubectl apply -f deploy/argocd/application.yaml
 
 ## Operating it
 
+**This is how live approvals are made today.** GitHub's runners cannot
+reach the registry, so the promote and rollback workflows do not move the
+live `production` alias (ADR-0004, correction of 2026-12-29). Run the CLI
+from a machine on the private network. It refuses without `--actor` and
+`--reason` and records both, but the actor is self-asserted and the audit
+entry is written to that machine's `audit/audit.jsonl`, not the published
+`audit-log` branch. Keep that file.
+
 ```bash
 export MLFLOW_TRACKING_URI=http://<node>:30500
 
@@ -126,8 +134,9 @@ procedure has not been run against the live cluster. Rehearse it on a copy
 of the volume before relying on it.
 
 Approvals made between the upgrade and the restore exist only in the
-"after" copy. The audit trail on the `audit-log` branch still records them,
-so reapply them through the promote workflow.
+"after" copy. They are also in the local `audit/audit.jsonl` of the machine
+that made them (live approvals are made with the CLI, see "Operating it");
+reapply them with `drift.cli approve`.
 
 Tested locally with the pinned images: a 3.16.1 registry is backed up and
 migrated by 3.19.0, the backup opens with 3.16.1, and the migrated database

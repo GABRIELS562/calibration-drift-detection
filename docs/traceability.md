@@ -32,9 +32,14 @@ the API (Phase 5) returns that version alongside its result.
 **2. Who approved it, when, and why?**
 
 The version tags carry `approved_by`, `approval_reason`, `approved_at`. The
-same decision appears in `audit/audit.jsonl` as an `approved` event, and in
-the GitHub deployment record for the `promote` workflow run — three systems,
-independently written, naming the same person.
+same decision appears in `audit/audit.jsonl` as an `approved` event.
+
+When the approval runs through the `promote` workflow, it also appears in
+the GitHub deployment record, a third system that authenticates the person.
+On the deployed system that is not the case today: GitHub cannot reach the
+registry, so live approvals are made with the CLI. They are recorded in the
+version tags and in the local audit log of the machine that made them, and
+the actor is self-asserted (ADR-0004, correction of 2026-12-29).
 
 **3. What was it trained on?**
 

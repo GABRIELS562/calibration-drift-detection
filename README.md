@@ -32,7 +32,7 @@ flowchart LR
     B[New batch] --> W{Westgard rules<br/>per sensor, per gas}
     W -- in control or warning --> R[Recorded, no action]
     W -- rejected --> C[Candidate trained and<br/>registered: pending]
-    C --> H{Named reviewer<br/>GitHub environment}
+    C --> H{Named person approves<br/>actor and reason required}
     H -- approve --> P[production alias moves]
     H -- reject --> X[Recorded, production unchanged]
     P --> A[API serves it, returning<br/>model version and data hash]
@@ -47,12 +47,15 @@ flowchart LR
    is registered as `pending-approval` with no alias. Nothing that trains
    can promote ([ADR-0004](docs/adr/0004-gated-promotion.md)).
 3. **Decide.** Only `registry.approve` and `registry.rollback` move the
-   `production` alias. They refuse without a named actor and a reason, and
-   in CI they run only in the `production` environment, whose required
-   reviewer is the gate.
+   `production` alias. They refuse without a named actor and a reason. In
+   GitHub they run only in the `production` environment, whose required
+   reviewer must approve first. **That GitHub gate does not yet control the
+   live registry**, which GitHub cannot reach: live approvals are made with
+   the CLI from the private network (see [Limits](#limits)).
 4. **Record.** Every evaluation, registration, approval, rejection and
-   rollback is appended to a SHA-256 hash-chained log, published to an
-   `audit-log` branch that only grows and is verified daily.
+   rollback is appended to a SHA-256 hash-chained log. Runs in GitHub
+   publish it to an `audit-log` branch that only grows and is verified
+   daily; CLI approvals stay in the log of the machine that made them.
 5. **Serve.** The API serves only the approved version, stays not-ready
    until one exists, and returns the model version and the training data's
    hash with every prediction.
@@ -119,7 +122,7 @@ uv run uvicorn drift.api:app --port 8000      # /ready, /predict, /metrics
 | `security.yml` | Secret scan over the full history, dependency audit |
 | `image.yml` | Build, Trivy scan (blocking), SBOM and provenance, then pin the digest in `values.yaml` |
 | `drift-check.yml` | Weekly: evaluate a batch, register a candidate if needed, publish the audit trail |
-| `promote.yml`, `rollback.yml` | The gate: run only after the `production` environment's reviewer approves |
+| `promote.yml`, `rollback.yml` | The gate mechanism: run only after the `production` environment's reviewer approves. Today they act on a throwaway registry, not the live one (see Limits) |
 | `audit-verify.yml` | Daily: verify every commit on the `audit-log` branch |
 | `eval.yml` | Summariser changes must not regress against the committed baseline |
 
@@ -137,14 +140,23 @@ ADR-0007). It is a design, not deployed code.
 Stated plainly, because a control whose limits are not known is not a
 control:
 
+- **The GitHub approval gate does not control the live system.** GitHub
+  cannot reach the private MLflow registry, so the promote and rollback
+  workflows act on a throwaway registry. Live approvals are made with
+  `drift.cli` from the private network: they still need a named actor and
+  a reason and are still recorded, but the actor is self-asserted, no
+  second person is asked, and the record stays in that machine's local
+  audit log. A fix that keeps CI away from the cluster is
+  [proposed](docs/design/approved-version-in-git.md), not built.
 - **Single node, single operator.** No high availability. The registry is
   SQLite on one volume, and MLflow and the API have no authentication
   beyond the host's private network.
 - **The audit trail is tamper-evident, not tamper-proof.** A repository
   admin could remove the branch rule and rewrite history. Verification
   would catch it; nothing would prevent it.
-- **One person is both reviewer and admin.** The gate proves a named
-  person approved; it cannot prove that person was independent.
+- **One person is both reviewer and admin.** Even where the GitHub gate
+  applies, it proves a named person approved; it cannot prove that person
+  was independent.
 - **Promoting a new version needs a pod restart** to be served. The first
   approval is picked up on its own.
 - **Predictions are traceable but not stored.** Each response carries its
