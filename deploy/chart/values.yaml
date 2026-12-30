@@ -3,7 +3,7 @@ image:
   # Written by the image workflow after a build passes its scan (ADR-0008).
   # Do not edit by hand: a digest names exactly one image, and this line is
   # the record of which one is deployed. The pull policy follows from it.
-  digest: ""
+  digest: "sha256:7784a7514a1541090abeb306b8ce05e69159bdb54fa3450707c3f32eb6dfb19f"
   # Fallback only, for a chart that has never been pinned; pulled Always.
   tag: main
 
