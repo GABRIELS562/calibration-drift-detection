@@ -14,8 +14,8 @@ spec:
       securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
       containers:
         - name: api
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          image: {{ include "calibration-drift.image" . | quote }}
+          imagePullPolicy: {{ include "calibration-drift.imagePullPolicy" . }}
           securityContext: {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           ports:
             - name: http
@@ -25,6 +25,15 @@ spec:
               value: {{ include "calibration-drift.mlflowUrl" . | quote }}
             - name: MLFLOW_DISABLE_AGENT_HINT
               value: "1"
+            # Fail fast instead of retrying. MLflow's defaults (7 retries,
+            # backoff factor 2, 120 s timeout) made /ready and /metrics block
+            # for about 4 minutes against a refused registry, which tied up
+            # the request threads that /health also needs. A failed load is
+            # not cached (api.get_state), so the next probe is the retry.
+            - name: MLFLOW_HTTP_REQUEST_MAX_RETRIES
+              value: "0"
+            - name: MLFLOW_HTTP_REQUEST_TIMEOUT
+              value: "5"
           # Liveness asks only whether the process is alive. Readiness asks
           # whether an approved model is loaded — a registry outage must make
           # the pod NotReady, never restart-loop it.

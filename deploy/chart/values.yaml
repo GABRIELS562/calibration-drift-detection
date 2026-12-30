@@ -1,7 +1,11 @@
 image:
   repository: ghcr.io/gabriels562/calibration-drift-detection
+  # Written by the image workflow after a build passes its scan (ADR-0008).
+  # Do not edit by hand: a digest names exactly one image, and this line is
+  # the record of which one is deployed. The pull policy follows from it.
+  digest: ""
+  # Fallback only, for a chart that has never been pinned; pulled Always.
   tag: main
-  pullPolicy: IfNotPresent
 
 replicaCount: 1
 
@@ -19,7 +23,7 @@ mlflow:
   # process that trains and the registry that records it is a traceability
   # hazard, not just a compatibility one: a request the server misreads is a
   # record that does not match what was run.
-  image: ghcr.io/mlflow/mlflow:v3.16.1
+  image: ghcr.io/mlflow/mlflow:v3.19.0
   port: 5000
   storage: 5Gi
   nodePort: 30500
@@ -27,10 +31,17 @@ mlflow:
   # the memory footprint predictable on a single SQLite backend.
   workers: 2
   # MLflow 3 rejects unrecognised Host headers (DNS-rebinding protection).
-  # Its default allowlist is localhost plus RFC1918, and Tailscale addresses
-  # are CGNAT (100.64.0.0/10), so the node's Tailscale address is named
-  # explicitly. Widen this list deliberately; do not use --disable-security.
-  allowedHosts: "localhost:5000,127.0.0.1:5000,localhost:30500,127.0.0.1:30500,100.89.153.112:30500,calibration-drift-mlflow:5000,calibration-drift-mlflow.calibration-drift.svc.cluster.local:5000"
+  # Passing --allowed-hosts replaces its default allowlist, so every name
+  # the registry is reached by must be listed. Widen this deliberately; do
+  # not use --disable-security.
+  allowedHosts: "localhost:5000,127.0.0.1:5000,localhost:30500,127.0.0.1:30500,calibration-drift-mlflow:5000,calibration-drift-mlflow.calibration-drift.svc.cluster.local:5000"
+  # Site-specific hosts appended to the list above, such as the node's
+  # VPN address (e.g. "<node-vpn-ip>:30500"; VPN addresses in CGNAT space,
+  # 100.64.0.0/10, are outside MLflow's RFC1918 default). Deliberately
+  # empty in git: set it on the live Argo CD Application
+  #   argocd app set calibration-drift -p mlflow.extraAllowedHosts=<host:port>
+  # so a deployment address is not published with the chart.
+  extraAllowedHosts: ""
 
 resources:
   requests:
@@ -51,6 +62,9 @@ mlflowResources:
     # as probe timeouts and missing Service endpoints rather than as an
     # obvious memory fault.
     memory: 3Gi
+
+# Every alert links to docs/runbooks/<AlertName>.md at this base.
+runbookBaseUrl: "https://github.com/GABRIELS562/calibration-drift-detection/blob/main/docs/runbooks"
 
 # Prometheus Operator ServiceMonitor. kube-prometheus-stack is installed on
 # the cluster, so scraping is on.
@@ -82,6 +96,14 @@ evaluate:
   schedule: "0 6 * * 1"
   storage: 2Gi
   datasetUrl: "https://archive.ics.uci.edu/static/public/224/gas+sensor+array+drift+dataset.zip"
+
+# Daily, independent verification of the published audit trail (see
+# templates/audit-verify-cronjob.yaml). Needs evaluate.enabled for the
+# shared volume.
+auditVerify:
+  enabled: true
+  schedule: "30 5 * * *"
+  logUrl: "https://raw.githubusercontent.com/GABRIELS562/calibration-drift-detection/audit-log/audit.jsonl"
 
 evaluateResources:
   requests:

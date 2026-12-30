@@ -1,0 +1,80 @@
+# Output of ./scripts/demo.sh, 2026-12-26, commit a61578e
+# Library warnings and MLflow progress bars removed; nothing else edited.
+
+== 1. A baseline is trained. It registers as pending; nothing is in production.
+$ uv run python -m drift.train
+run_id=c259fd611f5740d7bbf941739286dcb5 model=calibration-drift-classifier version=1
+metrics={'accuracy': 0.9642857142857143, 'f1_macro': 0.9350173180876195}
+$ uv run python -m drift.cli status
+production: nothing promoted
+ ver  status            actor               trigger / reason
+------------------------------------------------------------
+   1  pending-approval  —                   initial baseline on batch 1
+== 2. With no approved model, the service refuses to be ready and to predict.
+$ curl -s http://127.0.0.1:8765/ready
+{"ready":false,"model_version":null,"dataset_sha256":null}
+$ curl -X POST http://127.0.0.1:8765/predict ...
+HTTP 503
+== 3. A named reviewer approves the baseline, with a reason.
+$ uv run python -m drift.cli approve 1 --reason initial validated baseline on batch 1
+approved version 1 -> production (by reviewer@lab)
+$ curl -s http://127.0.0.1:8765/ready
+{"ready":true,"model_version":"1","dataset_sha256":"f346beee8e0c5e31ac5961845b6d96a70dc1ccf799481592fb2f0d96a81952e6"}
+== 4. Batch 7 arrives. Sensors are rejected; a candidate is prepared and left pending.
+batch 7: 5 sensor(s) rejected — s01 (toluene z=-3.1 1_3s), s08 (toluene z=+2.1 2_2s), s09 (toluene z=-2.6 2_2s), s10 (toluene z=-3.1 1_3s+2_2s), s15 (toluene z=+2.0 2_2s)
+candidate registered: version 2 (pending-approval)
+promotion requires an approval — nothing has been deployed
+pipeline exit code: 10 (10 = candidate waiting for a human)
+$ uv run python -m drift.cli status
+production: version 1
+ ver  status            actor               trigger / reason
+------------------------------------------------------------
+   1 *approved          reviewer@lab        initial validated baseline on batch 1
+   2  pending-approval  —                   batch 7: 5 sensor(s) rejected — s01 (toluene z=-3.1 1_3s), s
+== 5. An approval without a person is refused; with one, the candidate is promoted.
+$ uv run python -m drift.cli approve 2 --actor  --reason no one
+refused: an actor is required — approvals must name a person
+$ uv run python -m drift.cli approve 2 --reason sensors 1, 9, 10 serviced; candidate reviewed
+approved version 2 -> production (by reviewer@lab)
+$ curl -s http://127.0.0.1:8765/ready
+{"ready":true,"model_version":"2","dataset_sha256":"3168cb56d5c9bc29c36184e2e73c9f3474adb3c4a893b1ce0d88b6c47698cfdb"}
+== 6. Rollback: production returns to the previous approved version in one step.
+$ uv run python -m drift.cli rollback --reason demo: revert to v1
+rolled back: production -> version 1 (by reviewer@lab)
+$ uv run python -m drift.cli status
+production: version 1
+ ver  status            actor               trigger / reason
+------------------------------------------------------------
+   1 *approved          reviewer@lab        initial validated baseline on batch 1
+   2  rolled-back       reviewer@lab        sensors 1, 9, 10 serviced; candidate reviewed
+== 7. Trace one prediction back to its approval, training data and reference.
+$ curl -X POST http://127.0.0.1:8765/predict (one real batch-1 sample)
+{
+  "prediction": 1,
+  "gas": "ethanol",
+  "model_version": "1",
+  "dataset_sha256": "f346beee8e0c5e31ac5961845b6d96a70dc1ccf799481592fb2f0d96a81952e6"
+}
+approval record for version 1 (MLflow version tags):
+  approval_status: approved
+  approved_by: reviewer@lab
+  approval_reason: initial validated baseline on batch 1
+  approved_at: 2026-12-26T20:55:46+00:00
+  dataset_sha256: f346beee8e0c5e31ac5961845b6d96a70dc1ccf799481592fb2f0d96a81952e6
+the same decision in the audit log:
+{"seq":2,"actor":"reviewer@lab","details":{"reason":"initial validated baseline on batch 1","version":"1"},"hash":"34b491813e28005a"}
+the training data, re-hashed from the raw file:
+  sha256(batch1.dat)            = f346beee8e0c5e31ac5961845b6d96a70dc1ccf799481592fb2f0d96a81952e6
+  reference statistics carry    = f346beee8e0c5e31ac5961845b6d96a70dc1ccf799481592fb2f0d96a81952e6
+  the prediction says           = f346beee8e0c5e31ac5961845b6d96a70dc1ccf799481592fb2f0d96a81952e6
+  -> all three match
+== 8. The audit trail verifies; editing one line is caught, and the alert gauge drops to 0.
+$ uv run python -m drift.cli verify-audit --path audit/audit.jsonl --result artifacts/audit/verification.json
+audit/audit.jsonl: 6 entries verified
+drift_audit_chain_valid 1
+(changed one word in entry 2: the approval reason)
+AUDIT VERIFICATION FAILED: tampered.jsonl: entry 2: contents do not match its hash
+verify-audit exit code: 3 (3 = verification failed)
+drift_audit_chain_valid 0
+(drift_audit_chain_valid 0 is what fires AuditVerificationFailed in the cluster)
+== Done. The worktree, registry and audit log are deleted on exit.

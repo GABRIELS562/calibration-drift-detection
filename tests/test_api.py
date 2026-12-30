@@ -192,3 +192,109 @@ def test_predict_returns_503_not_500_without_a_registry(unreachable_registry) ->
     response = unreachable_registry.post("/predict", json={"features": row})
 
     assert response.status_code == 503
+
+
+# --- audit verification gauges ---------------------------------------------
+
+
+def _verification(tmp_path, monkeypatch, **fields):
+    import json
+
+    path = tmp_path / "audit" / "verification.json"
+    monkeypatch.setattr("drift.api.AUDIT_VERIFICATION_PATH", path)
+    if fields:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(fields))
+
+
+def test_metrics_report_a_verified_audit_chain(client, tmp_path, monkeypatch) -> None:
+    c, _ = client
+    _verification(
+        tmp_path,
+        monkeypatch,
+        valid=True,
+        entries=7,
+        verified_at="2026-12-01T06:00:00+00:00",
+        source="audit.jsonl",
+        error=None,
+    )
+
+    text = c.get("/metrics").text
+
+    assert "drift_audit_chain_valid 1" in text
+    assert "drift_audit_entries 7" in text
+    assert "drift_audit_verified_timestamp_seconds 1796104800" in text
+
+
+def test_metrics_report_a_broken_audit_chain(client, tmp_path, monkeypatch) -> None:
+    c, _ = client
+    _verification(
+        tmp_path,
+        monkeypatch,
+        valid=False,
+        entries=0,
+        verified_at="2026-12-01T06:00:00+00:00",
+        source="audit.jsonl",
+        error="entry 3: contents do not match its hash",
+    )
+
+    assert "drift_audit_chain_valid 0" in c.get("/metrics").text
+
+
+def test_metrics_omit_audit_gauges_before_any_verification(client, tmp_path, monkeypatch) -> None:
+    c, _ = client
+    _verification(tmp_path, monkeypatch)  # no file written
+
+    assert "drift_audit_chain_valid" not in c.get("/metrics").text
+
+
+def test_a_corrupt_verification_result_reads_as_a_failure(client, tmp_path, monkeypatch) -> None:
+    c, _ = client
+    path = tmp_path / "verification.json"
+    path.write_text("{not json")
+    monkeypatch.setattr("drift.api.AUDIT_VERIFICATION_PATH", path)
+
+    assert "drift_audit_chain_valid 0" in c.get("/metrics").text
+
+
+def test_the_api_becomes_ready_once_a_model_is_approved_without_a_restart(
+    synthetic_batch, tmp_path
+) -> None:
+    """At deploy time the API can start before the registry has an approved model.
+
+    A failed load must not be cached: the next probe tries again, so the pod
+    becomes ready on its own instead of waiting for someone to restart it.
+    """
+    mlflow.set_tracking_uri(f"sqlite:///{tmp_path / 'mlflow.db'}")
+    get_state.cache_clear()
+    with TestClient(app) as c:
+        assert c.get("/ready").json()["ready"] is False  # nothing approved yet
+
+        x, y = split_features_labels(synthetic_batch)
+        _, version = log_run(
+            fit_baseline(x, y, seed=1),
+            metrics={"accuracy": 1.0},
+            params={"seed": 1},
+            dataset_sha256="cafe",
+            source="batch1.dat",
+            example=x.head(2),
+        )
+        approve(version, actor="test@lab", reason="fixture")
+
+        assert c.get("/ready").json() == {
+            "ready": True,
+            "model_version": version,
+            "dataset_sha256": "cafe",
+        }
+    get_state.cache_clear()
+
+
+def test_a_loaded_model_is_cached_and_not_reloaded_per_request(client, monkeypatch) -> None:
+    c, _ = client
+    c.get("/ready")
+    monkeypatch.setattr(
+        "drift.api.mlflow.MlflowClient",
+        lambda: (_ for _ in ()).throw(AssertionError("reloaded a model already in memory")),
+    )
+
+    assert c.get("/ready").json()["ready"] is True

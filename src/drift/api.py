@@ -9,12 +9,13 @@ Endpoints:
     GET  /ready         readiness: an approved model is loaded
     POST /predict       classify one sample
     GET  /drift-status  the most recent control-chart verdict
-    GET  /metrics       Prometheus text
+    GET  /metrics       Prometheus text, including the latest audit verification
 """
 
 import json
 import os
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Final
@@ -26,6 +27,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from drift.audit import AUDIT_VERIFICATION_PATH
 from drift.constants import MODEL_NAME, PENDING, PRODUCTION_ALIAS
 from drift.data import GAS_CLASSES, feature_columns
 from drift.detect import ARTIFACTS_DIR
@@ -66,21 +68,34 @@ NOT_READY: Final = ServingState(None, None, None)
 
 
 @lru_cache(maxsize=1)
+def _load_state() -> ServingState:
+    """Load the approved model. Raises on any failure, so failures are not cached."""
+    client = mlflow.MlflowClient()
+    version = client.get_model_version_by_alias(MODEL_NAME, PRODUCTION_ALIAS)
+    model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}@{PRODUCTION_ALIAS}")
+    return ServingState(model, str(version.version), version.tags.get("dataset_sha256", "unknown"))
+
+
 def get_state() -> ServingState:
-    """Load the approved model once. Cleared by ``get_state.cache_clear()``.
+    """The served model, loaded once it succeeds. Reset by ``get_state.cache_clear()``.
 
     Every failure degrades to "not ready" rather than raising: an
     unreachable registry must make the readiness probe answer ``false``,
-    not return 500. Constructing the client is inside the guard because it
-    opens the backend connection and can fail on its own.
+    not return 500. A failure is *not* remembered, so the next probe tries
+    again. At deploy time the API often starts before the registry is up or
+    before anything is approved, and it must become ready on its own when
+    that changes, not wait for a restart. Registry calls are bounded by
+    MLFLOW_HTTP_REQUEST_* in the chart so a probe never blocks for minutes.
+    A *successful* load is kept: promoting a new version still needs a pod
+    restart (docs/deployment.md, known limitations).
     """
     try:
-        client = mlflow.MlflowClient()
-        version = client.get_model_version_by_alias(MODEL_NAME, PRODUCTION_ALIAS)
-        model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}@{PRODUCTION_ALIAS}")
+        return _load_state()
     except Exception:
         return NOT_READY
-    return ServingState(model, str(version.version), version.tags.get("dataset_sha256", "unknown"))
+
+
+get_state.cache_clear = _load_state.cache_clear  # type: ignore[attr-defined]
 
 
 def _latest_verdict() -> dict[str, Any]:
@@ -93,6 +108,32 @@ def _latest_verdict() -> dict[str, Any]:
         return json.loads(Path(candidates[-1]).read_text())
     except (OSError, json.JSONDecodeError):
         return {}
+
+
+def _audit_gauges() -> list[str]:
+    """Gauges from the latest independent audit verification, if one has run.
+
+    Absent before the first verification, so a fresh deployment does not
+    alert. A result that cannot be read counts as a failed verification:
+    an unreadable record of integrity is not evidence of integrity.
+    """
+    if not AUDIT_VERIFICATION_PATH.is_file():
+        return []
+    try:
+        result = json.loads(AUDIT_VERIFICATION_PATH.read_text())
+        valid = bool(result["valid"])
+        entries = int(result["entries"])
+        verified = int(datetime.fromisoformat(result["verified_at"]).timestamp())
+    except (OSError, ValueError, KeyError, TypeError):
+        valid, entries, verified = False, 0, 0
+    return [
+        "# TYPE drift_audit_chain_valid gauge",
+        f"drift_audit_chain_valid {int(valid)}",
+        "# TYPE drift_audit_entries gauge",
+        f"drift_audit_entries {entries}",
+        "# TYPE drift_audit_verified_timestamp_seconds gauge",
+        f"drift_audit_verified_timestamp_seconds {verified}",
+    ]
 
 
 def _pending_candidates() -> int:
@@ -188,6 +229,7 @@ def metrics() -> str:
         f"drift_sensors_warned {len(verdict.get('warned', []))}",
         "# TYPE drift_candidates_pending gauge",
         f"drift_candidates_pending {_pending_candidates()}",
+        *_audit_gauges(),
     ]
     counters = COUNTERS.render_prometheus()
     if PREDICTIONS_TOTAL not in COUNTERS.values:

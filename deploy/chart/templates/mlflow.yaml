@@ -36,6 +36,58 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      # Before the server starts: back up the registry once per MLflow
+      # version, then migrate its schema explicitly. A newer server would
+      # otherwise migrate the SQLite file in place on first start, and the
+      # older version could not open it again: no way back. The backup is
+      # SQLite's online-backup API, so it is consistent, and it opens with
+      # the previous server version (tested 3.16.1 -> 3.19.0). Restore
+      # procedure: docs/deployment.md, "Upgrading MLflow".
+      initContainers:
+        - name: backup-and-migrate
+          image: {{ .Values.mlflow.image }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+                set -eu
+                db=/mlflow/mlflow.db
+                if [ ! -f "$db" ]; then
+                  echo "no registry yet; nothing to back up or migrate"
+                  exit 0
+                fi
+                version="$(python -c 'import importlib.metadata as m; print(m.version("mlflow"))')"
+                backup="/mlflow/backups/mlflow.db.before-v${version}"
+                if [ -f "$backup" ]; then
+                  echo "backup for v${version} already exists: ${backup}"
+                else
+                  mkdir -p /mlflow/backups
+                  python - "$db" "${backup}.partial" <<'PY'
+                import sqlite3, sys
+                src, dst = sqlite3.connect(sys.argv[1]), sqlite3.connect(sys.argv[2])
+                with dst:
+                    src.backup(dst)
+                src.close(); dst.close()
+                PY
+                  mv "${backup}.partial" "$backup"
+                  echo "backed up registry before v${version}: ${backup}"
+                fi
+                mlflow db upgrade "sqlite:///${db}"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
+          resources: {{- toYaml .Values.mlflowResources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /mlflow
+            - name: tmp
+              mountPath: /tmp
       containers:
         - name: mlflow
           image: {{ .Values.mlflow.image }}
@@ -50,15 +102,23 @@ spec:
             # local --default-artifact-root tries to write it on its own disk.
             - --serve-artifacts
             - --artifacts-destination=/mlflow/artifacts
-            - --allowed-hosts={{ .Values.mlflow.allowedHosts }}
+            - --allowed-hosts={{ .Values.mlflow.allowedHosts }}{{ with .Values.mlflow.extraAllowedHosts }},{{ . }}{{ end }}
             - --workers={{ .Values.mlflow.workers }}
           ports:
             - name: http
               containerPort: {{ .Values.mlflow.port }}
+          # Read-only like every other container: the registry writes only to
+          # its volume and to /tmp (gunicorn worker files), and HOME points
+          # at /tmp for anything that caches under it. Verified against the
+          # pinned server image with a registry write and model reload.
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /tmp
           startupProbe:
             httpGet:
               path: /health
@@ -93,10 +153,15 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /mlflow
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-mlflow
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
 ---
 apiVersion: v1
 kind: Service

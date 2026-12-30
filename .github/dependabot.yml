@@ -1,0 +1,27 @@
+# Weekly update PRs for every pinned input: Python packages in uv.lock,
+# the Dockerfile base images, and the GitHub Actions used by workflows.
+# Each PR runs the same CI, security and eval gates as any other change,
+# so an upgrade is a reviewed change, not a silent drift.
+version: 2
+updates:
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      python-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

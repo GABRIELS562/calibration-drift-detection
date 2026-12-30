@@ -1,0 +1,54 @@
+name: security
+
+# Secret scanning over the full history, and a vulnerability audit of the
+# exact dependency set in uv.lock. Both fail the run. They run on every
+# push and pull request, and weekly, because a dependency that was clean
+# when merged can have a CVE published against it later. The container
+# image is scanned separately, in image.yml, before its digest is pinned.
+#
+# Scanner images are pinned by digest, like the application image
+# (ADR-0008): a moving `latest` tag would change the gate silently.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 4 * * 1"  # Mondays 04:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # every commit, not just the tip
+      - name: gitleaks (full history)
+        run: |
+          # As the runner's own user: git refuses a repository owned by
+          # someone else ("dubious ownership"), which root in a container is.
+          docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/repo" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --redact --no-banner --exit-code 1
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: pip-audit against uv.lock
+        # Each ignore carries its reason and must be re-checked when a fix
+        # ships; Dependabot opens that upgrade.
+        #   CVE-2026-137940  pillow ImageMath INT32_MIN / -1. No fixed release.
+        #                    pillow arrives only via mlflow -> matplotlib; this
+        #                    project never decodes or computes on images.
+        run: |
+          uv export --frozen --no-dev --no-emit-project --format requirements-txt \
+            --no-hashes -q > "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 --disable-pip --no-deps --strict \
+            -r "$RUNNER_TEMP/requirements.txt" \
+            --ignore-vuln CVE-2026-137940

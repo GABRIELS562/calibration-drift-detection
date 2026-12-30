@@ -112,7 +112,7 @@ have changed the model" is unanswerable. With it, it is a build that goes red.
   instruments this decision reverses, and the team would be starting from
   zero.
 - **Crossover is estimated, not measured** (Section 7). The homelab GPU is a
-  2 GB MX450 and cannot host a usable model, so the self-hosting figures are
+  2 GB laptop-class part and cannot host a usable model, so the self-hosting figures are
   vendor-published arithmetic rather than measurement.
 
 ## Options considered

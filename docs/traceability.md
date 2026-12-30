@@ -32,9 +32,14 @@ the API (Phase 5) returns that version alongside its result.
 **2. Who approved it, when, and why?**
 
 The version tags carry `approved_by`, `approval_reason`, `approved_at`. The
-same decision appears in `audit/audit.jsonl` as an `approved` event, and in
-the GitHub deployment record for the `promote` workflow run — three systems,
-independently written, naming the same person.
+same decision appears in `audit/audit.jsonl` as an `approved` event.
+
+When the approval runs through the `promote` workflow, it also appears in
+the GitHub deployment record, a third system that authenticates the person.
+On the deployed system that is not the case today: GitHub cannot reach the
+registry, so live approvals are made with the CLI. They are recorded in the
+version tags and in the local audit log of the machine that made them, and
+the actor is self-asserted (ADR-0004, correction of 2026-12-29).
 
 **3. What was it trained on?**
 
@@ -102,15 +107,48 @@ Entry 3 matters as much as entry 5: the record shows the batches where the
 system decided *not* to act, and why. A trail containing only the alarms
 cannot demonstrate that the system was watching in between.
 
+## Worked example: one real prediction
+
+From a real run of [`scripts/demo.sh`](../scripts/demo.sh) (step 7 of
+[`docs/evidence/demo-transcript.txt`](evidence/demo-transcript.txt)), after a
+candidate was approved and then rolled back. One batch-1 sample is sent to
+the API:
+
+```json
+{
+  "prediction": 1,
+  "gas": "ethanol",
+  "model_version": "1",
+  "dataset_sha256": "f346beee8e0c5e31ac5961845b6d96a70dc1ccf799481592fb2f0d96a81952e6"
+}
+```
+
+Following the two values it returns:
+
+| Link | Where it is read | Value |
+|---|---|---|
+| Model version | the response | `1` |
+| Who approved it, when, why | MLflow version tags | `approved_by: reviewer@lab`, `approved_at: 2026-12-26T…`, `approval_reason: initial validated baseline on batch 1` |
+| The same decision, independently | `audit/audit.jsonl`, entry 2 (`approved`, hash-chained) | same actor, version and reason |
+| Training data | the response's `dataset_sha256` and the version tag | `f346beee…952e6` |
+| The raw bytes | `sha256(data/raw/batch1.dat)`, re-hashed | `f346beee…952e6` |
+| The reference distribution | `data/reference/baseline_stats.json` → `dataset_sha256` | `f346beee…952e6` |
+
+All three hashes match, so the model that answered was trained on exactly
+the bytes that define "normal" for the control charts. A reviewer can rerun
+this in about two minutes with `./scripts/demo.sh`.
+
 ## What this does not yet establish
 
-- **Predictions are not individually logged.** The chain runs from a
-  prediction to its model version only once the API records the serving
-  version per request (Phase 5). Until then it starts at the model version.
-- **The audit log is local and single-writer.** Tamper-evident, not
-  tamper-proof: someone who can rewrite the whole file can rebuild a
-  consistent chain. Anchoring it (an external timestamp, or a
-  write-once/object-lock store) is the AWS-side answer in Phase 6.
+- **Predictions are not individually logged.** Every response carries the
+  serving model version and dataset hash, so the caller holds the link. The
+  server keeps no per-request record, so the chain cannot be walked from
+  the server side for a past prediction.
+- **The published trail is tamper-evident, not tamper-proof.** It lives on
+  a protected `audit-log` branch and is verified daily
+  ([audit-trail.md](audit-trail.md)), but an administrator who disables the
+  ruleset can rewrite it consistently. A write-once store (S3 Object Lock in
+  the AWS design) is the answer, and it is not implemented.
 - **Nothing enforces that the writer is the only writer.** The tests are
   prevented from touching the live log by an autouse fixture rather than by
   a permission; a process running as the same user could append to it.

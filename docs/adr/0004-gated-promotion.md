@@ -85,6 +85,38 @@ same person for the same decision, from two independent systems.
 > dependency in the first place. Verify with
 > `gh api repos/<owner>/<repo>/environments`.
 
+> **Correction 2026-12-29: what the GitHub gate controls today.** The
+> decision above describes the GitHub environment as *the* gate. On the
+> deployed system it is not, and this was not stated until now.
+>
+> - **What it controls.** The promote and rollback workflows cannot run
+>   their gate step until the named reviewer approves in GitHub, and the
+>   approver is then authenticated by GitHub, not typed in.
+> - **What it does not control.** GitHub's runners cannot reach the MLflow
+>   registry, which is only on the cluster's private network. So these
+>   workflows act on a throwaway registry created for the run (the
+>   `MLFLOW_TRACKING_URI` fallback), and the live `production` alias never
+>   moves because of them.
+> - **How live approvals are actually made.** With `drift.cli approve`,
+>   `reject` or `rollback`, run from a machine on the private network.
+>   These call the same `registry` functions, so they still refuse without
+>   a named actor and a reason, still refuse a version that is not pending,
+>   and still write `approved_by`, `approval_reason` and `approved_at` to
+>   the version and an entry to the hash-chained audit log.
+> - **What that path loses.** The actor is self-asserted (`--actor` or
+>   `$DRIFT_ACTOR`), which is the weakness the last option below was
+>   rejected for. No second person is asked. And the audit entry is written
+>   to the local `audit/audit.jsonl` of the machine that ran it, not to the
+>   published `audit-log` branch.
+>
+> The code-level guarantee holds everywhere: nothing but `approve` and
+> `rollback` moves the alias, and neither runs without an actor and a
+> reason. The guarantee that *GitHub authenticates the approver* holds only
+> for the throwaway registry today. A design to close the gap without
+> giving CI cluster access is proposed in
+> [`docs/design/approved-version-in-git.md`](../design/approved-version-in-git.md);
+> it is not built.
+
 ## Consequences
 
 **Easy:**

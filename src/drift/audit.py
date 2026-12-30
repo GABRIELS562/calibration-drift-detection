@@ -18,7 +18,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-AUDIT_LOG_PATH: Final = Path(__file__).resolve().parents[2] / "audit" / "audit.jsonl"
+_ROOT: Final = Path(__file__).resolve().parents[2]
+AUDIT_LOG_PATH: Final = _ROOT / "audit" / "audit.jsonl"
+# Where an independent verification run records its outcome, for /metrics.
+AUDIT_VERIFICATION_PATH: Final = _ROOT / "artifacts" / "audit" / "verification.json"
 GENESIS_HASH: Final = "0" * 64
 
 
@@ -44,10 +47,29 @@ def _digest(payload: dict[str, Any]) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+@dataclass(frozen=True)
+class Verification:
+    """The outcome of one verification run, as exposed on ``/metrics``."""
+
+    valid: bool
+    entries: int
+    verified_at: str
+    source: str
+    error: str | None = None
+
+
 def _read_raw(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    entries = []
+    for number, line in enumerate(path.read_text().splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            entries.append(json.loads(line))
+        except json.JSONDecodeError as exc:
+            raise ChainError(f"line {number} is not valid JSON: {exc.msg}") from exc
+    return entries
 
 
 def append_event(path: Path, *, action: str, actor: str, details: dict[str, Any]) -> AuditEvent:
@@ -90,6 +112,39 @@ def verify_chain(path: Path) -> int:
             raise ChainError(f"entry {index}: contents do not match its hash")
         previous = entry["hash"]
     return len(entries)
+
+
+def verify_append_only(before: Path, after: Path) -> int:
+    """``after`` verifies and is ``before`` plus new entries, byte for byte.
+
+    A chain that verifies on its own proves only internal consistency: a
+    whole log can be regenerated with a fresh, valid chain. Comparing with
+    the copy that existed before the run proves nothing earlier was edited,
+    removed or replaced. A missing ``before`` is the empty log.
+    """
+    verify_chain(before)
+    count = verify_chain(after)
+    earlier = before.read_bytes() if before.is_file() else b""
+    if not after.read_bytes().startswith(earlier):
+        raise ChainError("earlier entries were changed or removed: the log did not only grow")
+    return count
+
+
+def write_verification(path: Path, out: Path) -> Verification:
+    """Verify ``path`` and record the outcome at ``out``, valid or not."""
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    if not path.is_file():
+        result = Verification(False, 0, now, str(path), f"no audit log at {path}")
+    else:
+        try:
+            result = Verification(True, verify_chain(path), now, str(path))
+        except ChainError as exc:
+            result = Verification(False, 0, now, str(path), str(exc))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial = out.with_suffix(".tmp")
+    partial.write_text(json.dumps(asdict(result), sort_keys=True) + "\n")
+    partial.replace(out)  # readers never see a half-written result
+    return result
 
 
 def read_events(path: Path) -> list[AuditEvent]:

@@ -10,27 +10,43 @@ no action needed; 10 means a candidate is waiting for a human.
 import argparse
 import os
 import sys
+from dataclasses import dataclass
 from typing import Final
 
 import mlflow
+import pandas as pd
 
 from drift.audit import AUDIT_LOG_PATH, append_event
 from drift.data import N_BATCHES, RAW_DIR, load_batch
 from drift.reference import sha256_of_file
 from drift.retrain import should_retrain, train_candidate_for_batch
 from drift.train import DEFAULT_TRACKING_URI, REFERENCE_BATCH
-from drift.westgard import evaluate_batch, reference_limits
+from drift.westgard import WestgardResult, evaluate_batch, reference_limits
 
 EXIT_CANDIDATE_PENDING: Final = 10
 
 
-def run(batch: int) -> int:
+@dataclass(frozen=True)
+class BatchEvaluation:
+    reference: pd.DataFrame
+    history: list[pd.DataFrame]
+    current: pd.DataFrame
+    result: WestgardResult
+
+
+def evaluate(batch: int) -> BatchEvaluation:
+    """The control-chart verdict for ``batch``, with every earlier batch as history."""
     reference = load_batch(REFERENCE_BATCH)
     limits = reference_limits(reference)
     history = [load_batch(b) for b in range(REFERENCE_BATCH + 1, batch)]
     current = load_batch(batch)
-
     result = evaluate_batch(limits, history, current, reference_batch=REFERENCE_BATCH)
+    return BatchEvaluation(reference, history, current, result)
+
+
+def run(batch: int) -> int:
+    evaluation = evaluate(batch)
+    result = evaluation.result
     decision = should_retrain(result)
     append_event(
         AUDIT_LOG_PATH,
@@ -51,9 +67,9 @@ def run(batch: int) -> int:
     dataset_sha256 = sha256_of_file(RAW_DIR / f"batch{batch}.dat")
     version = train_candidate_for_batch(
         decision,
-        reference=reference,
-        history=history,
-        current=current,
+        reference=evaluation.reference,
+        history=evaluation.history,
+        current=evaluation.current,
         dataset_sha256=dataset_sha256,
     )
     print(f"candidate registered: version {version} (pending-approval)")
