@@ -19,40 +19,71 @@ which is what makes the repository the record of what is running.
 The API mounts the evaluation volume **read-only**: it reports verdicts, it
 never writes them.
 
-## Why K3s and not the existing OpenShift Local cluster
+## Why K3s, and why its own host
 
-The host already ran an OpenShift Local (CRC) cluster for a separate
+The first host also ran an OpenShift Local (CRC) cluster for a separate
 project. It was not reused: its cluster certificates expire about 30 days
-after the VM is stopped and it had been stopped for five weeks, so
-recovering it would have meant deleting and rebuilding it, putting an
-unrelated project at risk. K3s also costs ~500 MiB against CRC's ~12 GiB,
-leaving that VM's headroom intact.
+after the VM is stopped, so recovering it would have meant rebuilding it
+and putting an unrelated project at risk. K3s also costs ~500 MiB against
+CRC's ~12 GiB.
+
+The cluster now runs on a separate, wired, always-on mini PC (4 cores /
+8 threads, 8 GB) that shares the machine with one small
+Docker app, so that project's demonstrations, which deliberately break
+things, cannot reach this registry or audit log.
 
 ## Installation
 
-K3s is installed so that nothing already on the host moves:
+K3s is installed so that nothing already on the host moves, and so that
+nothing it serves is reachable except over the tailnet:
 
 ```bash
-curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="\
-  --https-listen-port 6444 \
-  --disable traefik \
-  --disable servicelb \
-  --write-kubeconfig-mode 644" sh -
+# Kubernetes watches more files than Ubuntu's default of 128 instances allows
+echo 'fs.inotify.max_user_instances=512' | sudo tee /etc/sysctl.d/90-k3s.conf
+sudo sysctl --system
+
+sudo mkdir -p /etc/rancher/k3s
+sudo tee /etc/rancher/k3s/config.yaml >/dev/null <<'EOF'
+https-listen-port: 6444
+disable: [traefik, servicelb]
+write-kubeconfig-mode: "0600"
+tls-san: [<tailnet-ip>]
+kube-proxy-arg:
+  - nodeport-addresses=<tailnet-ip>/32
+kubelet-arg:
+  - system-reserved=cpu=500m,memory=1Gi
+  - kube-reserved=cpu=500m,memory=512Mi
+  - eviction-hard=memory.available<500Mi
+EOF
+curl -sfL https://get.k3s.io | INSTALL_K3S_CHANNEL=stable sh -
+
+# A copy of the admin kubeconfig readable only by you
+mkdir -p ~/.kube && sudo cat /etc/rancher/k3s/k3s.yaml > ~/.kube/k3s.yaml
+chmod 600 ~/.kube/k3s.yaml && export KUBECONFIG=~/.kube/k3s.yaml
 ```
 
-- `--https-listen-port 6444` — `6443` was already taken by an existing service on the host.
-- `--disable traefik` — the host's existing reverse proxy already owns `:80` and `:443`.
-- `--disable servicelb` — services are reached by NodePort.
+- `https-listen-port: 6444`: keeps clear of `6443`, which was already taken on the first host.
+- `disable: [traefik, servicelb]`: no ingress controller and no load balancer claim `:80` or `:443`; services are reached by NodePort.
+- `write-kubeconfig-mode: "0600"`: the admin kubeconfig is readable by root only. It is cluster-admin, so it must not be world-readable.
+- `tls-san`: the API server's certificate is valid for the tailnet address, so `kubectl` works from a laptop on the tailnet.
+- `nodeport-addresses`: NodePorts (API, MLflow, Grafana, Prometheus, Alertmanager) answer on the tailnet address only, not on the LAN.
+- `kubelet-arg`: memory is held back for the host and its other app, and pods are evicted before the host runs short.
 
 Then Argo CD, the monitoring stack, and the application:
 
 ```bash
-kubectl create namespace argocd calibration-drift
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+kubectl create namespace argocd
+kubectl create namespace calibration-drift
 kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
 helm upgrade --install kube-prometheus-stack prometheus-community/kube-prometheus-stack \
   -n monitoring --create-namespace \
   --set grafana.service.type=NodePort --set grafana.service.nodePort=30300 \
-  --set prometheus.service.type=NodePort --set prometheus.service.nodePort=30900
+  --set prometheus.service.type=NodePort --set prometheus.service.nodePort=30900 \
+  --set alertmanager.service.type=NodePort --set alertmanager.service.nodePort=30930 \
+  --set prometheus.prometheusSpec.retention=7d \
+  --set prometheus.prometheusSpec.resources.requests.memory=400Mi \
+  --set prometheus.prometheusSpec.resources.limits.memory=1Gi
 kubectl apply -f deploy/argocd/application.yaml
 ```
 
