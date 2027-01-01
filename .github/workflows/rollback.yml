@@ -28,8 +28,8 @@ jobs:
       group: audit-log
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
       - run: uv sync --locked
@@ -58,7 +58,7 @@ jobs:
 
       - name: Keep a second copy of the audit trail
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: audit-rollback-${{ github.run_id }}
           path: audit/
