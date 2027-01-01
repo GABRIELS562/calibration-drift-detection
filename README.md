@@ -219,3 +219,7 @@ Machine Learning Repository under
 
 The committed reference statistics in `data/reference/` are derived from
 batch 1 of that dataset.
+
+Written with [Claude Code](https://claude.com/claude-code) as a coding
+assistant. The design, the constraints and every approval are the
+author's. Commits it co-authored carry a `Co-Authored-By: Claude` trailer.
